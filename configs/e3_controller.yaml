@@ -137,7 +137,7 @@ e3:
   # deliberately excludes the latency instrumentation, so it is not the branch
   # to use for a tracing run.)
   encoding:        json   # asn1 | json
-  link_layer:      zmq    # zmq | posix
+  link_layer:      zmq    # zmq | posix | uring
   transport:       tcp    # tcp | ipc | sctp
   # Must match e3_manager.e3_agents[NVIDIA_L1] in the dApp's e3_config.json.
   setup_port:      5555   # agent_rep_port

@@ -44,7 +44,7 @@ jbpf:
 
 e3:
   encoding:        asn1        # asn1 | json
-  link_layer:      zmq         # zmq | posix
+  link_layer:      zmq         # zmq | posix | uring
   transport:       tcp         # tcp | ipc | sctp
   setup_port:      9990
   publisher_port:  9991

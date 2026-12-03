@@ -158,7 +158,7 @@ e3:
   # dApp will not find the controller, with no error on either side: they simply
   # sit on different ports and no indication ever arrives.
   encoding:        asn1   # asn1 | json
-  link_layer:      zmq    # zmq | posix
+  link_layer:      zmq    # zmq | posix | uring
   transport:       tcp    # tcp | ipc | sctp
   # Must match libe3's E3Config defaults -- see the note above.
   setup_port:      9990   # libe3 E3Config default
