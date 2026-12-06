@@ -219,6 +219,13 @@ LIBE3_CMAKE_ARGS=(
   -DLIBE3_BUILD_EXAMPLES=OFF
   -DLIBE3_BUILD_TESTS=OFF
 )
+# libe3 0.7.0 builds its io_uring link wherever it finds liburing >= 2.0, but calls functions of liburing 2.5
+# (io_uring_sqe_set_data64, io_uring_submit_and_wait_timeout, ...): Ubuntu 22.04 ships 2.1 and the compile fails.
+# Build the link only where liburing is 2.5 or newer; elsewhere the controller serves zmq and posix.
+if ! pkg-config --atleast-version=2.5 liburing 2>/dev/null; then
+  echo "    liburing >= 2.5 not found: libe3 is built without the io_uring link"
+  LIBE3_CMAKE_ARGS+=( -DLIBE3_ENABLE_URING=OFF )
+fi
 if [ -n "${LIBE3_PREFIX}" ]; then
   LIBE3_CMAKE_ARGS+=( -DCMAKE_INSTALL_PREFIX="${LIBE3_PREFIX}" )
 fi

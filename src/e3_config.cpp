@@ -76,7 +76,11 @@ parse_link_layer(const std::string& s, libe3::E3LinkLayer& out, std::string& err
         out = libe3::E3LinkLayer::POSIX;
         return true;
     }
-    err = "e3.link_layer must be 'zmq' or 'posix', got '" + s + "'";
+    if (s == "uring" || s == "URING") {
+        out = libe3::E3LinkLayer::URING;
+        return true;
+    }
+    err = "e3.link_layer must be 'zmq', 'posix' or 'uring', got '" + s + "'";
     return false;
 }
 
