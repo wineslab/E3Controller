@@ -150,11 +150,13 @@ Each report ends up in exactly one of these:
 | `queue_full` | the E3Controller's own queue was full: the main loop is not keeping up |
 | `send_failed` | the codelet's queue in the gNB was full: the bridge stopped draining it before the presence messages said so. Should stay 0 |
 
-**gNB**, the bridge's line on stdout, every 10 s while reports arrive (with
-`first dApp report` and `subscription ... started` lines when those happen):
+**gNB**, the bridge's line in the gNB log, channel E2SM-DAPP, every 10 s while
+reports arrive. It is logged at debug level only (`log: e2ap_level: debug`).
+The `[e3_dapp] first dApp report` and `[e3_dapp] subscription ... started` lines
+still go to stdout when those happen.
 
 ```
-[e3_dapp] reports stored 39972, sent 39972, not sent: stale 0, overrun 0
+dApp reports stored 39972, sent 39972, not sent: stale 0, overrun 0
 ```
 
 | Counter | Meaning |
@@ -166,8 +168,8 @@ Each report ends up in exactly one of these:
 
 ## 6. Limits
 
-- **One direction only.** xApp controls are not relayed to the dApp: the gNB
-  answers E2SM-DAPP controls with a failure.
+- **Reports only.** xApp controls go the other way, through
+  [`xapp_control_relay`](../xapp_control_relay/README.md).
 - **Report style 1 only.** Report style 2 (the map of dApps and their E3 RAN
   functions) is accepted but sends no indication.
 - **A gNB restart needs an E3Controller restart.** The E3Controller does not
@@ -176,7 +178,7 @@ Each report ends up in exactly one of these:
 - **Rate.** The codelet moves at most 8 reports per call, every 0.5 ms (16 000
   reports/s), and up to 64 can wait in the gNB between calls.
 
-See also [Known limitations](../../docs/known-limitations.md#dapp-reports-reach-the-xapp-nothing-comes-back)
+See also [Known limitations](../../docs/known-limitations.md#dapp-reports-and-xapp-controls-e2sm-dapp)
 and [Service models](../../docs/service-models.md#dapp-reports-to-an-xapp-e2sm-dapp).
 
 ## 7. Build and verify
