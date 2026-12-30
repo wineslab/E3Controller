@@ -49,6 +49,7 @@ extern "C" {
 #include "e3sm/slot_iq_pipeline.h"
 #include "e3sm/prb_block_relay.h"
 #include "e3sm/dapp_report_relay.h"
+#include "e3sm/xapp_control_relay.h"
 
 // ---- Global state ----
 
@@ -354,6 +355,17 @@ int main(int argc, char** argv)
                                                                     std::move(prb_block_cfg));
     }
 
+    /* xApp controls for a dApp (E2SM-DAPP) and their outcome, which needs the
+     * PRB block: E3SMSpectrum loads its codelets together with prb_block. */
+    std::unique_ptr<e3sm_pipeline::XAppControlRelay> xapp_control;
+    if (prb_block) {
+        e3sm_pipeline::XAppControlRelay::Config xapp_control_cfg;
+        xapp_control_cfg.lcm_socket_path   = config.jbpf.lcm_socket_path;
+        xapp_control_cfg.codelet_base_path = config.jbpf.codelet_base_path;
+        xapp_control = std::make_unique<e3sm_pipeline::XAppControlRelay>(io_ctx, dispatcher, agent,
+                                                                          std::move(xapp_control_cfg));
+    }
+
     // Register both service models.
     //  - RF=1 Spectrum SM: PRB-blacklist control, into the gNB's scheduler
     //                       with prb_block.enabled; otherwise ecpri_iq IQ
@@ -364,8 +376,8 @@ int main(int argc, char** argv)
     libe3::ErrorCode sm_result;
     /* The SM borrows the relay. Both pipelines and the relay outlive it: libe3
      * deletes the SMs in agent.stop(), before main's locals are destroyed. */
-    auto spectrum_sm = std::make_unique<E3SMSpectrum>(
-        iq_pipeline, agent, spectrum_stats_log_path, prb_block.get(), config.radio.nof_prbs);
+    auto spectrum_sm = std::make_unique<E3SMSpectrum>(iq_pipeline, agent, spectrum_stats_log_path, prb_block.get(),
+                                                      config.radio.nof_prbs, xapp_control.get());
     sm_result = agent.register_sm(std::move(spectrum_sm));
     if (sm_result != libe3::ErrorCode::SUCCESS) {
         std::cerr << "Failed to register Spectrum SM (RF=1): "
@@ -455,6 +467,9 @@ int main(int argc, char** argv)
         if (prb_block) {
             prb_block->poll();
         }
+        if (xapp_control) {
+            xapp_control->poll();
+        }
         if (report_relay) {
             report_relay->poll();
         }
@@ -486,6 +501,9 @@ int main(int argc, char** argv)
     /* Unloads the prb_block codelet, which clears the block in the gNB. The
      * Spectrum SM has normally done it already, inside agent.stop(); this goes
      * through main's own relay, so it holds whatever libe3 did with the SM. */
+    if (xapp_control) {
+        xapp_control->stop();
+    }
     if (prb_block) {
         prb_block->stop();
     }
@@ -519,6 +537,9 @@ int main(int argc, char** argv)
     std::printf("%s\n", l1_drops.c_str());
     if (prb_block) {
         std::printf("%s\n", prb_block->summary().c_str());
+    }
+    if (xapp_control) {
+        std::printf("%s\n", xapp_control->summary().c_str());
     }
     if (report_relay) {
         std::printf("%s\n", report_relay->summary().c_str());

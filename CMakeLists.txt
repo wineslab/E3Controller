@@ -273,8 +273,9 @@ add_executable(e3_controller
   # shared data plane
   src/e3sm/iq_pipeline.cpp
   src/e3sm/slot_iq_pipeline.cpp
-  # dApp reports to the gNB's E2SM-DAPP bridge
+  # dApp reports to the gNB's E2SM-DAPP bridge, xApp controls back
   src/e3sm/dapp_report_relay.cpp
+  src/e3sm/xapp_control_relay.cpp
   # configuration (YAML)
   src/e3_config.cpp
   # writers + decompression

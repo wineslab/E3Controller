@@ -9,21 +9,26 @@
  *   - IQ indication and RAN function data: encoded by the controller built from
  *     main, i.e. with the previous grammar. The two types did not change, and
  *     neither may their bytes.
- *   - dApp control envelope: derived by hand from X.691 (aligned PER), see the
- *     comment at each vector.
+ *   - dApp control envelope and xApp control outcome: derived by hand from
+ *     X.691 (aligned PER), see the comment at each vector.
  *   - JSON control: the string the adaptive_cpu dApp builds
  *     (BuildPrbBlockControlJson in subcarrier_power_app.cpp).
  */
 
 #include "e3sm/sm_spectrum/e3sm_spect_wrapper.h"
 #include "e3sm/prb_block_msg.h"
+#include "e3sm/xapp_control_outcome.h"
 
 extern "C" {
+#include "Spectrum-ApplyOutcomeData.h"
+#include "Spectrum-ApplyOutcomePayload.h"
+#include "Spectrum-PRBBlockApplyOutcome.h"
 #include "Spectrum-DAppControlData.h"
 #include "Spectrum-DAppControlPayload.h"
 #include "Spectrum-SensingPolicyControl.h"
 #include "Spectrum-SensingPuschSlotsControl.h"
 #include "Spectrum-SensingReservationControl.h"
+#include "aper_decoder.h"
 #include "aper_encoder.h"
 }
 
@@ -307,6 +312,121 @@ static void test_control_json()
 }
 
 // ---------------------------------------------------------------------------
+// The outcome of an xApp control: Spectrum-ApplyOutcomeData, and when each one
+// is due
+// ---------------------------------------------------------------------------
+
+static void test_apply_outcome_aper()
+{
+    std::vector<uint8_t> out;
+
+    // On air, every field:
+    //   80        timestamp present (the only OPTIONAL), padding to the octet
+    //   02 03 e8  timestamp 1000: unconstrained, length 2 then two's complement
+    //   3c        CHOICE extension bit 0, no index bits (one root alternative),
+    //             SEQUENCE extension bit 0, presence 1111, padding to the octet
+    //   01 05     installedTimestamp 5
+    //   02 01 2c  onAirTimestamp 300
+    //   02 01     sfn 513: range 1024, two octets, aligned
+    //   07        slot 7: range 160, an 8-bit field
+    SpectrumPRBBlockApplyOutcome on_air;
+    on_air.installed_ns = 5;
+    on_air.on_air_ns    = 300;
+    on_air.sfn          = 513;
+    on_air.slot         = 7;
+    check(encode_spectrum_apply_outcome_aper(1000, on_air, out), "on-air outcome encodes");
+    check_bytes(out, {0x80, 0x02, 0x03, 0xe8, 0x3c, 0x01, 0x05, 0x02, 0x01, 0x2c, 0x02, 0x01, 0x07},
+                "on-air outcome, bytes");
+
+    // Replaced before the air: installedTimestamp only.
+    //   20        extension bits 0 0, presence 1000, padding
+    SpectrumPRBBlockApplyOutcome replaced;
+    replaced.installed_ns = 5;
+    check(encode_spectrum_apply_outcome_aper(1000, replaced, out), "replaced outcome encodes");
+    check_bytes(out, {0x80, 0x02, 0x03, 0xe8, 0x20, 0x01, 0x05}, "replaced outcome, bytes");
+
+    // Real times (2027 in ns) take eight octets each: they must come back whole.
+    const uint64_t               t0 = 1798761600000000000ULL;
+    SpectrumPRBBlockApplyOutcome real;
+    real.installed_ns = t0;
+    real.on_air_ns    = t0 + 431000;
+    real.sfn          = 1023;
+    real.slot         = 159;
+    check(encode_spectrum_apply_outcome_aper(t0 + 500000, real, out), "outcome with real times encodes");
+
+    Spectrum_ApplyOutcomeData_t* data = nullptr;
+    const asn_dec_rval_t ret =
+        aper_decode(NULL, &asn_DEF_Spectrum_ApplyOutcomeData, (void**)&data, out.data(), out.size(), 0, 0);
+    bool same = ret.code == RC_OK && data != nullptr && data->timestamp != nullptr &&
+                *data->timestamp == static_cast<long>(t0 + 500000) && data->applyOutcomePayload != nullptr &&
+                data->applyOutcomePayload->present == Spectrum_ApplyOutcomePayload_PR_prbBlockApplyOutcome;
+    if (same) {
+        const Spectrum_PRBBlockApplyOutcome_t* prb = data->applyOutcomePayload->choice.prbBlockApplyOutcome;
+        same = prb != nullptr && prb->installedTimestamp != nullptr &&
+               *prb->installedTimestamp == static_cast<long>(t0) && prb->onAirTimestamp != nullptr &&
+               *prb->onAirTimestamp == static_cast<long>(t0 + 431000) && prb->sfn != nullptr && *prb->sfn == 1023 &&
+               prb->slot != nullptr && *prb->slot == 159;
+    }
+    check(same, "outcome with real times decodes back");
+    if (data != nullptr) {
+        ASN_STRUCT_FREE(asn_DEF_Spectrum_ApplyOutcomeData, data);
+    }
+}
+
+static void test_xapp_outcome_rules()
+{
+    using e3sm_pipeline::XAppOutcome;
+    using e3sm_pipeline::XAppOutcomeTracker;
+    using e3sm_pipeline::XAppTag;
+    using Fate = XAppOutcome::Fate;
+
+    const XAppTag            xapp{7, 42, 1000};  // dApp 7 answers sequence 42, installed at 1000
+    const XAppTag            own{7, 0, 0};       // a block the dApp sent on its own
+    XAppOutcomeTracker       tracker;
+    std::vector<XAppOutcome> out;
+
+    tracker.sent(1, xapp);
+    tracker.applied(1, 5000, 513, 7, out);
+    check(out.size() == 1 && out[0].fate == Fate::on_air && out[0].dapp_id == 7 && out[0].sequence_id == 42 &&
+              out[0].installed_ns == 1000 && out[0].on_air_ns == 5000 && out[0].sfn == 513 && out[0].slot == 7,
+          "the block on air ends its control on air, with its slot");
+
+    // Taken in the same slot as a newer block: replaced; the dApp's own block
+    // ends in nothing.
+    out.clear();
+    tracker.sent(2, xapp);
+    tracker.sent(3, own);
+    tracker.applied(3, 6000, 1, 2, out);
+    check(out.size() == 1 && out[0].fate == Fate::replaced && out[0].sequence_id == 42 && out[0].on_air_ns == 0,
+          "a block coalesced with a newer one is replaced");
+
+    out.clear();
+    tracker.superseded(xapp, out);
+    tracker.refused(xapp, out);
+    tracker.superseded(own, out);
+    tracker.refused(own, out);
+    check(out.size() == 2 && out[0].fate == Fate::replaced && out[1].fate == Fate::refused &&
+              out[1].installed_ns == 1000,
+          "superseded in the queue is replaced, not handed over is refused; the dApp's own blocks give nothing");
+
+    out.clear();
+    tracker.sent(4, xapp);
+    tracker.applied(99, 7000, 0, 0, out);
+    check(out.empty(), "the report of a block never sent changes nothing");
+    tracker.applied(4, 7000, 0, 0, out);
+    check(out.size() == 1 && out[0].fate == Fate::on_air, "and the block sent is still waiting for its own");
+
+    // A report that never comes: the entry falls off the front.
+    out.clear();
+    tracker.sent(5, xapp);
+    for (uint32_t id = 100; id < 100 + XAppOutcomeTracker::kMaxInFlight; id++) {
+        tracker.sent(id, own);
+    }
+    tracker.applied(5, 8000, 0, 0, out);
+    check(out.empty(), "at most kMaxInFlight blocks wait for their report");
+}
+
+// ---------------------------------------------------------------------------
 // The block the controller sends the gNB's prb_block codelet
 // ---------------------------------------------------------------------------
 
@@ -352,6 +472,8 @@ int main()
     test_control_aper_vectors();
     test_control_aper_rejections();
     test_control_json();
+    test_apply_outcome_aper();
+    test_xapp_outcome_rules();
     test_prb_block_msg();
 
     if (g_failures > 0) {

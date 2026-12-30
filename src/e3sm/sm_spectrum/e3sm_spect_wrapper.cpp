@@ -14,6 +14,9 @@ extern "C" {
 #include "Spectrum-DAppControlPayload.h"
 #include "Spectrum-PRBBlacklistControl.h"
 #include "Spectrum-RanFunctionData.h"
+#include "Spectrum-ApplyOutcomeData.h"
+#include "Spectrum-ApplyOutcomePayload.h"
+#include "Spectrum-PRBBlockApplyOutcome.h"
 #include "aper_encoder.h"
 #include "aper_decoder.h"
 
@@ -192,6 +195,49 @@ bool encode_spectrum_dapp_control_aper(const SpectrumPRBBlacklistControl& in, st
     // Frees what the fields point to; the envelope itself is on the stack.
     ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_Spectrum_DAppControlData, &envelope);
     return ok;
+}
+
+bool encode_spectrum_apply_outcome_aper(uint64_t                            built_ns,
+                                        const SpectrumPRBBlockApplyOutcome& in,
+                                        std::vector<uint8_t>&               out)
+{
+    // Every field points at a local, so there is nothing to free. The payload
+    // and the CHOICE alternative are pointers, as in Spectrum-DAppControlData.
+    long built     = static_cast<long>(built_ns);
+    long installed = static_cast<long>(in.installed_ns);
+    long on_air    = static_cast<long>(in.on_air_ns);
+    long sfn       = in.sfn;
+    long slot      = in.slot;
+
+    Spectrum_PRBBlockApplyOutcome_t prb;
+    memset(&prb, 0, sizeof(prb));
+    if (in.installed_ns != 0) {
+        prb.installedTimestamp = &installed;
+    }
+    if (in.on_air_ns != 0) {
+        prb.onAirTimestamp = &on_air;
+        prb.sfn            = &sfn;
+        prb.slot           = &slot;
+    }
+
+    Spectrum_ApplyOutcomePayload_t payload;
+    memset(&payload, 0, sizeof(payload));
+    payload.present                     = Spectrum_ApplyOutcomePayload_PR_prbBlockApplyOutcome;
+    payload.choice.prbBlockApplyOutcome = &prb;
+
+    Spectrum_ApplyOutcomeData_t data;
+    memset(&data, 0, sizeof(data));
+    data.timestamp           = &built;
+    data.applyOutcomePayload = &payload;
+
+    uint8_t        buffer[128];  // about 30 bytes with three 8-byte times
+    asn_enc_rval_t ret =
+        aper_encode_to_buffer(&asn_DEF_Spectrum_ApplyOutcomeData, NULL, &data, buffer, sizeof(buffer));
+    if (ret.encoded == -1) {
+        return false;
+    }
+    out.assign(buffer, buffer + (ret.encoded + 7) / 8);
+    return true;
 }
 
 DecodeResult decode_spectrum_dapp_control_aper(const std::vector<uint8_t>& in,

@@ -67,10 +67,10 @@ message(STATUS "e3sm_asn: BOOLEAN runtime from ${LIBE3_ASN1_INCLUDE_DIR}/BOOLEAN
 # routines via the libe3 runtime.
 #
 # The Spectrum types are the ones the controller uses: the RAN function data,
-# the dApp control envelope (with all of its alternatives, which a CHOICE needs)
-# and the legacy IQ indication. The other types in the grammar (dApp report,
-# xApp control, apply outcome, sensing indication) are generated but not
-# compiled: the controller relays reports and controls as opaque bytes.
+# the dApp control envelope (with all of its alternatives, which a CHOICE needs),
+# the apply outcome of an xApp control and the legacy IQ indication. The other
+# types in the grammar (dApp report, xApp control, sensing indication) are
+# generated but not compiled: the controller relays them as opaque bytes.
 set(ASN1C_SRCS
     "${ASN1C_OUTPUT_DIR}/Spectrum-RanFunctionData.c"
     "${ASN1C_OUTPUT_DIR}/Spectrum-DAppControlData.c"
@@ -79,6 +79,9 @@ set(ASN1C_SRCS
     "${ASN1C_OUTPUT_DIR}/Spectrum-SensingPolicyControl.c"
     "${ASN1C_OUTPUT_DIR}/Spectrum-SensingReservationControl.c"
     "${ASN1C_OUTPUT_DIR}/Spectrum-SensingPuschSlotsControl.c"
+    "${ASN1C_OUTPUT_DIR}/Spectrum-ApplyOutcomeData.c"
+    "${ASN1C_OUTPUT_DIR}/Spectrum-ApplyOutcomePayload.c"
+    "${ASN1C_OUTPUT_DIR}/Spectrum-PRBBlockApplyOutcome.c"
     "${ASN1C_OUTPUT_DIR}/Spectrum-IQDataIndication.c"
     # E3SM-L1-KPM version 1: every top-level type of e3sm_layer1.asn.
     "${ASN1C_OUTPUT_DIR}/L1KPM-Float32.c"

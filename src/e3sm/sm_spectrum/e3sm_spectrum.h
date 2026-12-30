@@ -18,10 +18,14 @@
  *     until that codelet is removed.
  *   - SetupResponse RAN function descriptor (Spectrum-RanFunctionData), in the
  *     agent's encoding.
+ *   - xApp controls (with prb_block.enabled): a dApp answers one with a PRB
+ *     block carrying its sequence id. When that block is on air, replaced or
+ *     refused, the SM encodes the outcome (Spectrum-ApplyOutcomeData, APER) and
+ *     XAppControlRelay hands it to the gNB for the RIC Control Acknowledge.
  *
  * The SM starts on the first dApp subscription and stops on the last: start()
- * loads the prb_block codelet (or boots the legacy IqPipeline), stop() unloads
- * it, which clears the block in the gNB.
+ * loads the prb_block and xapp_control_relay codelets (or boots the legacy
+ * IqPipeline), stop() unloads them, which clears the block in the gNB.
  */
 #ifndef E3_SM_SPECTRUM_H
 #define E3_SM_SPECTRUM_H
@@ -29,6 +33,7 @@
 #include "e3sm_spect_wrapper.h"
 #include "e3sm/iq_pipeline.h"
 #include "e3sm/prb_block_relay.h"
+#include "e3sm/xapp_control_relay.h"
 
 #include <libe3/libe3.hpp>
 
@@ -46,15 +51,18 @@ public:
 
     // prb_block: the relay into the gNB's scheduler, or nullptr when
     // prb_block.enabled is false. nof_prbs: the carrier width, the bound of the
-    // PRB indices a block may name.
+    // PRB indices a block may name. xapp_control: the relay of xApp controls and
+    // their outcome, or nullptr; used only with prb_block.
     E3SMSpectrum(e3sm_pipeline::IqPipeline& pipeline,
                  libe3::E3Agent& agent,
                  std::string stats_log_path = "",
                  e3sm_pipeline::PrbBlockRelay* prb_block = nullptr,
-                 uint32_t nof_prbs = 273)
+                 uint32_t nof_prbs = 273,
+                 e3sm_pipeline::XAppControlRelay* xapp_control = nullptr)
         : pipeline_(pipeline),
           agent_(&agent),
           prb_block_(prb_block),
+          xapp_control_(prb_block != nullptr ? xapp_control : nullptr),
           nof_prbs_(nof_prbs),
           stats_log_path_(std::move(stats_log_path)) {}
 
@@ -86,9 +94,13 @@ private:
     // Sends the MessageAck of control `id` to the dApp.
     void send_ack(uint32_t id, bool ok);
 
+    // Hands the outcome of an xApp control to XAppControlRelay, encoded.
+    void send_xapp_outcome(const e3sm_pipeline::XAppOutcome& outcome);
+
     e3sm_pipeline::IqPipeline&     pipeline_;
     libe3::E3Agent*                agent_;
     e3sm_pipeline::PrbBlockRelay*  prb_block_;
+    e3sm_pipeline::XAppControlRelay* xapp_control_;
     uint32_t                       nof_prbs_;
     std::atomic<bool>              running_{false};
 

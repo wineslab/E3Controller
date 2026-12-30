@@ -104,6 +104,7 @@ What the controller encodes and decodes itself:
 |---|---|---|
 | RAN function data | `Spectrum-RanFunctionData` | `{"name":"spectrum_sm","version":1,"description":"..."}` |
 | dApp control (id 1, PRB blacklist) | `Spectrum-DAppControlData` | `{"controlType":"prbBlacklist","controlPayload":{"prbBlacklistControl":{"blacklistedPRBs":[...]}}}`, as OAI's gNB takes it |
+| Outcome of an xApp control | `Spectrum-ApplyOutcomeData` | the same APER, as OAI's gNB sends it |
 | IQ indication (legacy) | `Spectrum-IQDataIndication` | not sent |
 
 The other alternatives of `Spectrum-DAppControlPayload` (a sensing policy,
@@ -143,6 +144,37 @@ keeps reporting, as with OAI. `dapp_reports.enabled: false` turns the relay off.
 
 The codelet's [README](../codelets/dapp_report_relay/README.md) has the whole
 path, the contract with ocudu, the configuration and the counters on both sides.
+
+## xApp controls to a dApp (E2SM-DAPP)
+
+The other way round, an xApp sends a RIC Control Request for a dApp, and the gNB
+answers with a RIC Control Acknowledge once the dApp's PRB block is on air, as
+OAI's gNB does:
+
+1. ocudu's bridge fires the hook `e3_dapp_xapp_control`, and the codelet
+   `xapp_control_relay/xapp_control_forward` copies the control to
+   `XAppControlRelay` (`src/e3sm/xapp_control_relay.*`).
+2. The relay sends it to the dApp as an `E3-XAppControlAction`, with the
+   control's sequence id. An unknown dApp gets no control, and the gNB an
+   outcome saying nothing was applied, at once.
+3. The dApp answers with a PRB blacklist control carrying the same sequence id.
+   `E3SMSpectrum` and `PrbBlockRelay` handle it as any other, and once the
+   block's first slot is reported, build the outcome: an APER
+   `Spectrum-ApplyOutcomeData` with when the block was accepted
+   (`installedTimestamp`) and went on air (`onAirTimestamp`, SFN, slot), all
+   CLOCK_REALTIME. A block replaced before it reached the air carries only
+   `installedTimestamp`; a refused one, no outcome
+   (`src/e3sm/xapp_control_outcome.h`).
+4. The codelet `xapp_control_relay/xapp_control_outcome` hands the outcome to
+   the bridge, and the gNB sends the RIC Control Acknowledge. It sends one
+   without an outcome when nothing comes back within 150 ms.
+
+The codelets load and unload together with `prb_block`, on the first and last
+RF=1 subscription, since the PRB block is the only control a dApp can apply.
+Without them the gNB acknowledges every control at once, as not applied. On a
+JSON E3 link libe3 carries only JSON control data: an xApp control in another
+encoding does not reach the dApp, and the gNB answers it at the timeout. See the
+codeletset's [README](../codelets/xapp_control_relay/README.md).
 
 ## Adding a New Service Model
 

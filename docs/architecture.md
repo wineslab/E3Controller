@@ -109,6 +109,14 @@ no codelet loaded the hook returns "no block", so unloading it, on the last
 RF=1 unsubscribe or at shutdown, clears the block. The stage records of the
 whole loop are in [Stage records](stage-records.md#the-prb-block-loop).
 
+A block can also answer an xApp control: the gNB hands the control to
+XAppControlRelay through the codelet `xapp_control_relay`, the relay sends it to
+the dApp, and the dApp's PRB block comes back with the control's sequence id.
+When that block is on air (`applied_out`), replaced or refused, PrbBlockRelay
+says so, E3SMSpectrum encodes the outcome and the relay hands it to the gNB for
+its RIC Control Acknowledge. See
+[Service models](service-models.md#xapp-controls-to-a-dapp-e2sm-dapp).
+
 Service-model code is grouped under `src/e3sm/` by component: `sm_spectrum/`
 (RF=1), `l1_kpm/` (RF=2), `utils/` (writers + decompression), with the shared
 data-plane pipelines at the `src/e3sm/` root and the ASN.1 grammars in `asn/`.
@@ -122,6 +130,8 @@ data-plane pipelines at the `src/e3sm/` root and the ASN.1 grammars in `asn/`.
 | `src/e3sm/sm_spectrum/e3sm_spectrum.{h,cpp}` | Spectrum SM (RF=1) — PRB blacklist control, applied in the gNB's scheduler through PrbBlockRelay (`prb_block.enabled`), + RanFunctionData; without `prb_block.enabled`, the **obsolete** ecpri_iq IQ telemetry (APER `Spectrum-IQDataIndication`, ASN.1 only) via IqPipeline |
 | `src/e3sm/prb_block_relay.{h,cpp}` | The PRB block's way into the gNB — `prb_block` codelet load/unload, block → control input `block_in` from the main loop, ACK, the codelet's `applied_out` reports and their stage records |
 | `src/e3sm/prb_block_msg.h` | Builds the `e3_prb_block_msg` (275-bit mask) from a decoded control |
+| `src/e3sm/xapp_control_relay.{h,cpp}` | xApp controls from the gNB to the dApps and their outcome back — `xapp_control_relay` codeletset load/unload with `prb_block`, `xapp_control_out` → `E3-XAppControlAction`, outcomes → control input `outcome_in` |
+| `src/e3sm/xapp_control_outcome.h` | When a block that answers an xApp control is on air, replaced or refused |
 | `src/e3sm/sm_spectrum/e3sm_spect_wrapper.{h,cpp}` | C++ wrappers around the Spectrum ASN.1 types (incl. PRB blacklist control decode) |
 | `src/e3sm/l1_kpm/e3sm_layer_1.{h,cpp}` | L1-KPM SM (RF=2) — SHM-pointer IQ indications in the configured encoding (JSON or APER) via SlotIqPipeline; writes the optional drop-accounting CSV |
 | `src/e3sm/l1_kpm/e3sm_layer1_json.{h,cpp}` | JSON encoder for the L1-KPM (RF=2) indication — `e3sm_layer1::encode_iq_indication_json`, NVIDIA-Aerial-conformant `protocolData` |
