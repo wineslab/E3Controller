@@ -166,8 +166,11 @@ OAI's gNB does:
    `installedTimestamp`; a refused one, no outcome
    (`src/e3sm/xapp_control_outcome.h`).
 4. The codelet `xapp_control_relay/xapp_control_outcome` hands the outcome to
-   the bridge, and the gNB sends the RIC Control Acknowledge. It sends one
-   without an outcome when nothing comes back within 150 ms.
+   the bridge, and the gNB sends the RIC Control Acknowledge. The RAN takes the
+   outcome's time once: the acknowledge carries the timestamp of the
+   `Spectrum-ApplyOutcomeData`, or the gNB's own time when there is none. The
+   gNB sends an acknowledge without an outcome when nothing comes back within
+   150 ms.
 
 The codelets load and unload together with `prb_block`, on the first and last
 RF=1 subscription, since the PRB block is the only control a dApp can apply.

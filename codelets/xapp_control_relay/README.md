@@ -23,10 +23,12 @@ The path of one control:
    id, and `prb_block` puts it on air.
 4. The E3Controller encodes the outcome as an APER `Spectrum-ApplyOutcomeData`
    (when the block was installed and when it went on air, with its SFN and
-   slot) and sends it to `outcome_in`. A control that could not be applied gets
-   an empty outcome.
-5. `outcome` hands it to the gNB, which sends the RIC Control Acknowledge. The
-   gNB sends one without an outcome if nothing comes back within 150 ms.
+   slot) and sends it to `outcome_in`, with the time it built it
+   (`built_ts_ns`). A control that could not be applied gets an empty outcome.
+5. `outcome` hands it to the gNB, which sends the RIC Control Acknowledge,
+   stamped with `built_ts_ns`: the RAN takes the outcome's time once. The gNB
+   sends one without an outcome, stamped with its own time, if the outcome is
+   empty or nothing comes back within 150 ms.
 
 The E3Controller loads the set together with `prb_block`, when the first dApp
 subscribes to RAN function 1 with `prb_block.enabled: true`, and unloads it when

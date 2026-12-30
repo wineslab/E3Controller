@@ -71,7 +71,9 @@ public:
 
     // Any thread. The outcome of the control (dapp_id, sequence_id), the
     // e3-control-outcome of the RIC Control Acknowledge; empty = nothing applied.
-    void send_outcome(uint32_t dapp_id, uint32_t sequence_id, const std::vector<uint8_t>& outcome);
+    // built_ts_ns: the timestamp inside outcome, 0 when it is empty.
+    void send_outcome(uint32_t dapp_id, uint32_t sequence_id, uint64_t built_ts_ns,
+                      const std::vector<uint8_t>& outcome);
 
     // Main loop, the thread that owns io_ctx. Sends the queued outcomes.
     void poll();

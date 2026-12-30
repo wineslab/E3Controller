@@ -130,6 +130,11 @@ struct e3_xapp_control_outcome_msg {
     uint32_t dapp_id;          /* as in the e3_xapp_control_msg it answers */
     uint32_t sequence_id;      /* as in the e3_xapp_control_msg it answers */
     uint32_t reserved;         /* 0 */
+    /* The timestamp inside outcome[]: CLOCK_REALTIME ns when the E3Controller
+     * built it. The RAN takes that time once, so it is also the timestamp of
+     * the acknowledge's outcome. 0 when outcome_len is 0: the gNB uses the time
+     * it builds the acknowledge. */
+    uint64_t built_ts_ns;
     /* The e3-control-outcome of the RIC Control Acknowledge, unchanged. For a
      * Spectrum PRB block: an APER Spectrum-ApplyOutcomeData. */
     uint8_t  outcome[E3_XAPP_CONTROL_OUTCOME_MAX];

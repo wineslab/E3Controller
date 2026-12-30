@@ -42,7 +42,7 @@ jbpf_main(void* state)
 {
     (void)state;
 
-    /* 272 B, within the 512-byte eBPF stack. */
+    /* 280 B, within the 512-byte eBPF stack. */
     struct e3_xapp_control_outcome_msg msg;
     for (int i = 0; i < OUTCOMES_PER_CALL; i++) {
         /* 1 means a message was waiting and is now in msg. */

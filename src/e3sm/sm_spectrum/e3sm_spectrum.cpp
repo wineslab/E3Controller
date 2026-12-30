@@ -118,6 +118,9 @@ void E3SMSpectrum::send_ack(uint32_t id, bool ok) {
 void E3SMSpectrum::send_xapp_outcome(const e3sm_pipeline::XAppOutcome& outcome) {
     // A refused block has no outcome payload; the others carry when the block
     // was installed and, on air, when and in which slot it took effect.
+    // The RAN takes the outcome's time once, for the payload and for the gNB's
+    // acknowledge (libe3 docs/e2sm-dapp/02-ie-mapping.md, ControlOutcome-Format1).
+    const uint64_t built_ns = realtime_now_ns();
     std::vector<uint8_t> bytes;
     if (outcome.fate != e3sm_pipeline::XAppOutcome::Fate::refused) {
         e3sm_spectrum::SpectrumPRBBlockApplyOutcome applied;
@@ -127,13 +130,13 @@ void E3SMSpectrum::send_xapp_outcome(const e3sm_pipeline::XAppOutcome& outcome) 
             applied.sfn       = outcome.sfn;
             applied.slot      = outcome.slot;
         }
-        if (!e3sm_spectrum::encode_spectrum_apply_outcome_aper(realtime_now_ns(), applied, bytes)) {
+        if (!e3sm_spectrum::encode_spectrum_apply_outcome_aper(built_ns, applied, bytes)) {
             std::fprintf(stderr, "[E3SMSpectrum] Cannot encode the outcome of dApp %u sequence %u: sent empty\n",
                          outcome.dapp_id, outcome.sequence_id);
             bytes.clear();
         }
     }
-    xapp_control_->send_outcome(outcome.dapp_id, outcome.sequence_id, bytes);
+    xapp_control_->send_outcome(outcome.dapp_id, outcome.sequence_id, bytes.empty() ? 0 : built_ns, bytes);
 }
 
 std::vector<uint8_t> E3SMSpectrum::ran_function_data() const {
@@ -302,7 +305,7 @@ libe3::ErrorCode E3SMSpectrum::handle_control_action(
                       static_cast<uint64_t>(libe3::ResponseCode::NEGATIVE), 0);
         // The answer to an xApp control: nothing applied, at once.
         if (action.sequence_id != 0 && xapp_control_ != nullptr) {
-            xapp_control_->send_outcome(action.dapp_identifier, action.sequence_id, {});
+            xapp_control_->send_outcome(action.dapp_identifier, action.sequence_id, 0, {});
         }
         return rc;
     };

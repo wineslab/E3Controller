@@ -65,13 +65,15 @@ void XAppControlRelay::stop()
     }
 }
 
-void XAppControlRelay::send_outcome(uint32_t dapp_id, uint32_t sequence_id, const std::vector<uint8_t>& outcome)
+void XAppControlRelay::send_outcome(uint32_t dapp_id, uint32_t sequence_id, uint64_t built_ts_ns,
+                                    const std::vector<uint8_t>& outcome)
 {
     struct e3_xapp_control_outcome_msg msg;
     std::memset(&msg, 0, sizeof(msg));
     msg.version     = E3_XAPP_CONTROL_OUTCOME_VERSION;
     msg.dapp_id     = dapp_id;
     msg.sequence_id = sequence_id;
+    msg.built_ts_ns = built_ts_ns;
     // An outcome too large for the channel goes as "nothing applied" rather
     // than not at all, so the xApp is not left waiting for the timeout.
     if (outcome.size() <= E3_XAPP_CONTROL_OUTCOME_MAX) {
@@ -201,7 +203,7 @@ void XAppControlRelay::on_controls(void** bufs, int num_bufs)
         std::fprintf(stderr, "[XAppControlRelay] xApp control for dApp %u (RAN function %u, sequence %u) not "
                      "forwarded: %s\n",
                      msg->dapp_id, msg->ran_function_id, msg->sequence_id, why);
-        send_outcome(msg->dapp_id, msg->sequence_id, {});
+        send_outcome(msg->dapp_id, msg->sequence_id, 0, {});
     }
 }
 
