@@ -48,6 +48,8 @@ extern "C" {
 #include "e3sm/iq_pipeline.h"
 #include "e3sm/slot_iq_pipeline.h"
 #include "e3sm/prb_block_relay.h"
+#include "e3sm/dapp_report_relay.h"
+#include "e3sm/xapp_control_relay.h"
 
 // ---- Global state ----
 
@@ -353,6 +355,17 @@ int main(int argc, char** argv)
                                                                     std::move(prb_block_cfg));
     }
 
+    /* xApp controls for a dApp (E2SM-DAPP) and their outcome, which needs the
+     * PRB block: E3SMSpectrum loads its codelets together with prb_block. */
+    std::unique_ptr<e3sm_pipeline::XAppControlRelay> xapp_control;
+    if (prb_block) {
+        e3sm_pipeline::XAppControlRelay::Config xapp_control_cfg;
+        xapp_control_cfg.lcm_socket_path   = config.jbpf.lcm_socket_path;
+        xapp_control_cfg.codelet_base_path = config.jbpf.codelet_base_path;
+        xapp_control = std::make_unique<e3sm_pipeline::XAppControlRelay>(io_ctx, dispatcher, agent,
+                                                                          std::move(xapp_control_cfg));
+    }
+
     // Register both service models.
     //  - RF=1 Spectrum SM: PRB-blacklist control, into the gNB's scheduler
     //                       with prb_block.enabled; otherwise ecpri_iq IQ
@@ -363,8 +376,8 @@ int main(int argc, char** argv)
     libe3::ErrorCode sm_result;
     /* The SM borrows the relay. Both pipelines and the relay outlive it: libe3
      * deletes the SMs in agent.stop(), before main's locals are destroyed. */
-    auto spectrum_sm = std::make_unique<E3SMSpectrum>(
-        iq_pipeline, agent, spectrum_stats_log_path, prb_block.get(), config.radio.nof_prbs);
+    auto spectrum_sm = std::make_unique<E3SMSpectrum>(iq_pipeline, agent, spectrum_stats_log_path, prb_block.get(),
+                                                      config.radio.nof_prbs, xapp_control.get());
     sm_result = agent.register_sm(std::move(spectrum_sm));
     if (sm_result != libe3::ErrorCode::SUCCESS) {
         std::cerr << "Failed to register Spectrum SM (RF=1): "
@@ -381,6 +394,21 @@ int main(int argc, char** argv)
         std::cerr << "Failed to register L1-KPM SM (RF=2): "
                   << libe3::error_code_to_string(sm_result) << "\n";
         return 1;
+    }
+
+    // dApp reports, passed on to the gNB's E2SM-DAPP bridge for an xApp (see
+    // src/e3sm/dapp_report_relay.h). libe3 has one report handler for the whole
+    // agent, which has to be set before agent.start().
+    std::unique_ptr<e3sm_pipeline::DAppReportRelay> report_relay;
+    if (config.dapp_reports.enabled) {
+        e3sm_pipeline::DAppReportRelay::Config relay_cfg;
+        relay_cfg.lcm_socket_path   = config.jbpf.lcm_socket_path;
+        relay_cfg.codelet_base_path = config.jbpf.codelet_base_path;
+        relay_cfg.queue_depth       = config.dapp_reports.queue_depth;
+        report_relay = std::make_unique<e3sm_pipeline::DAppReportRelay>(io_ctx, dispatcher, std::move(relay_cfg));
+
+        e3sm_pipeline::DAppReportRelay* relay = report_relay.get();
+        agent.set_dapp_report_handler([relay](const libe3::DAppReport& report) { relay->on_report(report); });
     }
 
     // Both pipelines are deferred until first subscription. Each SM's start()
@@ -439,6 +467,12 @@ int main(int argc, char** argv)
         if (prb_block) {
             prb_block->poll();
         }
+        if (xapp_control) {
+            xapp_control->poll();
+        }
+        if (report_relay) {
+            report_relay->poll();
+        }
 
         if (busy_poll) {
 #if defined(__x86_64__) || defined(__i386__)
@@ -458,19 +492,26 @@ int main(int argc, char** argv)
     slot_iq_pipeline.stop();
     const std::string l1_drops = layer1_ptr->drops_summary();
 
-    // Then the agent (no more dApp messages), the legacy pipeline, and
-    // jbpf_io last: jbpf_io_stop tears down the IPC channel the dispatcher
-    // reads from. Every stop() here is idempotent and safe if it was never
-    // started, including a pipeline the agent's SM stop already stopped.
+    // Then the agent (no more dApp messages or reports), the legacy pipeline,
+    // the report relay, and jbpf_io last: jbpf_io_stop tears down the IPC
+    // channel the dispatcher reads from. Every stop() here is idempotent and
+    // safe if it was never started, including a pipeline the agent's SM stop
+    // already stopped.
     agent.stop();
     /* Unloads the prb_block codelet, which clears the block in the gNB. The
      * Spectrum SM has normally done it already, inside agent.stop(); this goes
      * through main's own relay, so it holds whatever libe3 did with the SM. */
+    if (xapp_control) {
+        xapp_control->stop();
+    }
     if (prb_block) {
         prb_block->stop();
     }
     std::printf("[E3Controller] Stopping legacy IQ pipeline...\n");
     iq_pipeline.stop();
+    if (report_relay) {
+        report_relay->stop();
+    }
     std::printf("[E3Controller] Shutting down jbpf IO...\n");
     jbpf_io_stop();
 
@@ -496,6 +537,12 @@ int main(int argc, char** argv)
     std::printf("%s\n", l1_drops.c_str());
     if (prb_block) {
         std::printf("%s\n", prb_block->summary().c_str());
+    }
+    if (xapp_control) {
+        std::printf("%s\n", xapp_control->summary().c_str());
+    }
+    if (report_relay) {
+        std::printf("%s\n", report_relay->summary().c_str());
     }
 
     std::printf("[E3Controller] Stopped.\n");

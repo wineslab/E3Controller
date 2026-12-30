@@ -43,8 +43,39 @@ which applies the same control:
 - **No expiry**, as on OAI: `validityPeriod` and `samplingThreshold` are
   ignored. A killed controller leaves the codelet loaded, and the last block in
   force, until the gNB restarts.
-- **The dApp learns only the ACK.** When each block took effect is in the
-  controller's `[PrbBlockRelay]` line, the gNB log and the stage records.
+- **The dApp learns only the ACK.** When each block took effect is in the gNB
+  log (info level) and the stage records; the controller's shutdown summary
+  (`[PrbBlockRelay]`) has the last one.
+
+## dApp reports and xApp controls (E2SM-DAPP)
+
+dApp reports go to an xApp, and xApp controls come back to a dApp, through the
+gNB's E2SM-DAPP bridge ([reports](service-models.md#dapp-reports-to-an-xapp-e2sm-dapp),
+[controls](service-models.md#xapp-controls-to-a-dapp-e2sm-dapp)), but:
+
+- E2SM-DAPP report style 2 (the map of dApps and their E3 RAN functions) never
+  sends an indication.
+- A report larger than 2048 bytes is dropped (`too_big`). A full 273-PRB report is
+  about 310 bytes.
+- While no xApp has a data subscription, the controller drops the dApp's
+  reports (`no_xapp`); the dApp keeps sending them. When an xApp subscribes,
+  forwarding starts with the codelet's first presence message (within 0.5 ms);
+  the reports dropped before are not sent later.
+- Controls reach a dApp only while one is subscribed to RAN function 1 with
+  `prb_block.enabled: true`, because the `xapp_control_relay` codelets load and
+  unload with `prb_block`. Otherwise, or when the control names a dApp that is
+  not registered, the gNB acknowledges it at once, without an outcome.
+- Only the Spectrum PRB block produces an outcome. A control that the dApp
+  ignores, or one for another RAN function, is acknowledged without an outcome
+  after the gNB's 150 ms timeout. An xApp cannot tell beforehand which dApps
+  accept controls.
+- After a gNB restart the relay codelets are gone and the controller does not
+  load them again: the presence messages stop, so reports are dropped
+  (`no_xapp`) and controls are acknowledged without an outcome until the
+  controller is restarted too.
+- The bridge keeps the last 64 reports for each subscription. A subscription whose
+  indications cannot be sent fast enough loses the oldest ones, counted as
+  `overrun` in the bridge's counters (gNB log, channel E2SM-DAPP, debug level).
 
 ## Slot buffer size is compile-time in the codelet
 

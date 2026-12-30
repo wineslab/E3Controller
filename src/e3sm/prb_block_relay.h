@@ -32,6 +32,10 @@
  *     LIVE_ON_AIR at the codelet's time in the first scheduler slot that applies
  *     the block, aux = sfn << 16 | slot, aux2 = controls coalesced into it
  *
+ * A block that answers an xApp control (sequence id != 0) also ends in an
+ * outcome for the xApp: on air, replaced or refused (xapp_control_outcome.h),
+ * which E3SMSpectrum encodes and XAppControlRelay hands to the gNB.
+ *
  * The message formats are in codelets/include/jbpf_e3_prb_block_api.h, shared
  * with ocudu.
  */
@@ -57,6 +61,7 @@ extern "C" {
 #include "../../codelets/include/jbpf_e3_prb_block_api.h"
 #include "jbpf_dispatcher.h"
 #include "prb_block_msg.h"
+#include "xapp_control_outcome.h"
 
 namespace e3sm_pipeline {
 
@@ -75,6 +80,9 @@ public:
     // Sends the dApp the ACK of control `id`: true = handed to the gNB.
     using AckHandler = std::function<void(uint32_t id, bool ok)>;
 
+    // Reports how a block that answers an xApp control ended. The main loop.
+    using OutcomeHandler = std::function<void(const XAppOutcome& outcome)>;
+
     PrbBlockRelay(jbpf_io_ctx* io_ctx, JbpfDispatcher& dispatcher, Config cfg);
     ~PrbBlockRelay();
 
@@ -83,6 +91,7 @@ public:
 
     // E3SMSpectrum, before the agent starts.
     void set_ack_handler(AckHandler handler) { ack_ = std::move(handler); }
+    void set_outcome_handler(OutcomeHandler handler) { outcome_ = std::move(handler); }
 
     // E3SMSpectrum::start()/stop(), on libe3's thread. start() loads the
     // codelet; stop() unloads it, which clears the block in the gNB.
@@ -91,9 +100,10 @@ public:
     bool is_running() const { return running_.load(std::memory_order_acquire); }
 
     // E3SMSpectrum, libe3's inbound thread. Queues the block: control `id`,
-    // carrier PRB indices, received at rx_ns (CLOCK_MONOTONIC). False when it
-    // cannot be handed to the gNB (no codelet, queue full): NACK it.
-    bool submit(uint32_t id, const std::vector<int>& prbs, uint64_t rx_ns);
+    // carrier PRB indices, received at rx_ns (CLOCK_MONOTONIC), from `xapp`
+    // when it answers an xApp control. False when it cannot be handed to the gNB
+    // (no codelet, queue full): NACK it.
+    bool submit(uint32_t id, const std::vector<int>& prbs, uint64_t rx_ns, const XAppTag& xapp = {});
 
     // Main loop, the thread that owns io_ctx.
     void poll();
@@ -105,23 +115,33 @@ private:
     bool load_codelet();
     void unload_codelet();
 
+    struct Queued {
+        struct e3_prb_block_msg msg;
+        XAppTag                 xapp;
+    };
+
     // Main loop: sends the newest block of `batch` and ACKs all of them.
-    void hand_off(std::deque<struct e3_prb_block_msg>& batch);
+    void hand_off(std::deque<Queued>& batch);
+    // Main loop: passes the outcomes to the handler.
+    void report(const std::vector<XAppOutcome>& outcomes) const;
     // Main loop (the dispatcher): the codelet's report of an applied block.
     void on_applied(void** bufs, int num_bufs);
-    void maybe_print_counters();
+    void maybe_heartbeat();
 
     jbpf_io_ctx*    io_ctx_;
     JbpfDispatcher& dispatcher_;
     Config          config_;
     AckHandler      ack_;
+    OutcomeHandler  outcome_;
 
     // Filled by submit(), drained by poll(). `queued_` mirrors its size so that
     // poll(), which runs in a busy loop, skips the lock when it is empty.
-    static constexpr std::size_t           kQueueDepth = 64;
-    std::mutex                             queue_mutex_;
-    std::deque<struct e3_prb_block_msg>    queue_;
-    std::atomic<std::size_t>               queued_{0};
+    static constexpr std::size_t kQueueDepth = 64;
+    std::mutex                   queue_mutex_;
+    std::deque<Queued>           queue_;
+    std::atomic<std::size_t>     queued_{0};
+
+    XAppOutcomeTracker xapp_outcomes_;  // main loop only
 
     // A send and the unload never overlap: poll() sends and stop() unloads
     // under this lock, on different threads.
@@ -136,18 +156,18 @@ private:
     std::atomic<uint64_t> rejected_{0};    // NACKed: no codelet, queue full, or the send failed
     std::atomic<uint64_t> applied_{0};     // reports from the codelet
 
-    // on_applied() only, read by the counters line on the same thread.
+    // on_applied() only, read by summary() on the same thread.
     uint32_t last_id_       = 0;
     uint16_t last_n_prbs_   = 0;
     uint16_t last_sfn_      = 0;
     uint8_t  last_slot_     = 0;
     uint64_t last_rx_to_applied_ns_ = 0;
 
-    // poll() only: the counters line is printed at most once a second.
-    std::chrono::steady_clock::time_point last_print_{};
-    uint64_t                              printed_total_ = 0;
-
 #ifdef LIBE3_ENABLE_LATREC
+    // poll() only: the ring's heartbeat runs at most once a second.
+    std::chrono::steady_clock::time_point last_heartbeat_{};
+    uint64_t                              heartbeat_total_ = 0;
+
     // The gNB-side stamps, written by the main loop at the codelet's time. A
     // ring of their own because they are back-dated, and a ring's times must
     // ascend; the codelet's reports arrive in slot order.

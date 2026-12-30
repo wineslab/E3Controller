@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 extern "C" {
 #include "jbpf_lcm_ipc.h"
@@ -17,6 +18,22 @@ static constexpr const char* kCodeletSetName = "prb_block";
 
 // The gNB-side ring holds one record per applied block: 2^16 is hours of them.
 static constexpr unsigned kGnbRingEntriesLog2 = 16;
+
+static uint64_t clock_ns(clockid_t clock)
+{
+    struct timespec ts;
+    clock_gettime(clock, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+// The codelet's CLOCK_MONOTONIC time (the gNB is on this host) on CLOCK_REALTIME,
+// the clock of the xApp outcome.
+static uint64_t monotonic_to_realtime_ns(uint64_t monotonic_ns)
+{
+    const uint64_t realtime_now  = clock_ns(CLOCK_REALTIME);
+    const uint64_t monotonic_now = clock_ns(CLOCK_MONOTONIC);
+    return realtime_now - (monotonic_now - monotonic_ns);
+}
 
 PrbBlockRelay::PrbBlockRelay(jbpf_io_ctx* io_ctx, JbpfDispatcher& dispatcher, Config cfg)
     : io_ctx_(io_ctx), dispatcher_(dispatcher), config_(std::move(cfg))
@@ -79,7 +96,7 @@ void PrbBlockRelay::stop()
     }
 }
 
-bool PrbBlockRelay::submit(uint32_t id, const std::vector<int>& prbs, uint64_t rx_ns)
+bool PrbBlockRelay::submit(uint32_t id, const std::vector<int>& prbs, uint64_t rx_ns, const XAppTag& xapp)
 {
     received_.fetch_add(1, std::memory_order_relaxed);
     if (!running_.load(std::memory_order_acquire)) {
@@ -87,14 +104,14 @@ bool PrbBlockRelay::submit(uint32_t id, const std::vector<int>& prbs, uint64_t r
         return false;
     }
 
-    const struct e3_prb_block_msg msg = make_prb_block_msg(id, prbs, rx_ns);
+    const Queued queued{make_prb_block_msg(id, prbs, rx_ns), xapp};
 
     std::lock_guard<std::mutex> lock(queue_mutex_);
     if (queue_.size() >= kQueueDepth) {
         rejected_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    queue_.push_back(msg);
+    queue_.push_back(queued);
     queued_.store(queue_.size(), std::memory_order_release);
     return true;
 }
@@ -168,7 +185,7 @@ void PrbBlockRelay::poll()
     if (queued_.load(std::memory_order_acquire) > 0) {
         // Take the whole queue at once, then send outside the lock so that
         // submit() never waits on a send.
-        std::deque<struct e3_prb_block_msg> batch;
+        std::deque<Queued> batch;
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             batch.swap(queue_);
@@ -179,13 +196,13 @@ void PrbBlockRelay::poll()
         }
     }
 
-    maybe_print_counters();
+    maybe_heartbeat();
 }
 
-void PrbBlockRelay::hand_off(std::deque<struct e3_prb_block_msg>& batch)
+void PrbBlockRelay::hand_off(std::deque<Queued>& batch)
 {
     // Every control replaces the whole set, so only the newest goes to the gNB.
-    struct e3_prb_block_msg& newest     = batch.back();  // jbpf's send takes a non-const pointer
+    struct e3_prb_block_msg& newest     = batch.back().msg;  // jbpf's send takes a non-const pointer
     const uint64_t           superseded = batch.size() - 1;
     latrec_tstamp(newest.id, LATREC_DEQUEUE, superseded, 0);
 
@@ -201,21 +218,41 @@ void PrbBlockRelay::hand_off(std::deque<struct e3_prb_block_msg>& batch)
     const bool ok = (rc == 0);
     latrec_tstamp(newest.id, LATREC_APPLY_CONTROL_DONE, ok ? 1 : 0, 0);
 
+    std::vector<XAppOutcome> outcomes;
     if (ok) {
         sent_.fetch_add(1, std::memory_order_relaxed);
         superseded_.fetch_add(superseded, std::memory_order_relaxed);
+        for (std::size_t i = 0; i + 1 < batch.size(); i++) {
+            xapp_outcomes_.superseded(batch[i].xapp, outcomes);
+        }
+        xapp_outcomes_.sent(newest.id, batch.back().xapp);
     } else {
         rejected_.fetch_add(batch.size(), std::memory_order_relaxed);
+        for (const Queued& queued : batch) {
+            xapp_outcomes_.refused(queued.xapp, outcomes);
+        }
     }
 
     // ACK them all. A superseded control was accepted: the newer one carries
     // the whole set.
-    for (const struct e3_prb_block_msg& msg : batch) {
-        latrec_ctx_set(msg.id);  // libe3's EMIT_ENTER of the ACK carries the id
+    for (const Queued& queued : batch) {
+        const uint32_t id = queued.msg.id;
+        latrec_ctx_set(id);  // libe3's EMIT_ENTER of the ACK carries the id
         if (ack_) {
-            ack_(msg.id, ok);
+            ack_(id, ok);
         }
-        latrec_tstamp(msg.id, LATREC_ACK_SENT, ok ? 0 : 1, 0);
+        latrec_tstamp(id, LATREC_ACK_SENT, ok ? 0 : 1, 0);
+    }
+    report(outcomes);
+}
+
+void PrbBlockRelay::report(const std::vector<XAppOutcome>& outcomes) const
+{
+    if (!outcome_) {
+        return;
+    }
+    for (const XAppOutcome& outcome : outcomes) {
+        outcome_(outcome);
     }
 }
 
@@ -244,27 +281,33 @@ void PrbBlockRelay::on_applied(void** bufs, int num_bufs)
         latrec_stamp_at(&gnb_ring_, msg->id, LATREC_LIVE_ON_AIR,
                         (static_cast<uint64_t>(msg->sfn) << 16) | msg->slot, msg->coalesced, t_ns);
 #endif
+
+        std::vector<XAppOutcome> outcomes;
+        xapp_outcomes_.applied(msg->id, monotonic_to_realtime_ns(msg->applied_ns), msg->sfn, msg->slot, outcomes);
+        report(outcomes);
     }
 }
 
-void PrbBlockRelay::maybe_print_counters()
+/* No counters line while running: at the dApp's block rate it would print every
+ * second of a test, and the shutdown summary has every counter. What stays is
+ * the stage ring's heartbeat, at most once a second while blocks flow, so a ring
+ * read before the controller stops still has its record count and clock pair. */
+void PrbBlockRelay::maybe_heartbeat()
 {
+#ifdef LIBE3_ENABLE_LATREC
     const uint64_t total = received_.load(std::memory_order_relaxed) + applied_.load(std::memory_order_relaxed);
-    if (total == printed_total_) {
+    if (total == heartbeat_total_) {
         return;  // nothing new
     }
 
     const auto now = std::chrono::steady_clock::now();
-    if (now - last_print_ < std::chrono::seconds(1)) {
+    if (now - last_heartbeat_ < std::chrono::seconds(1)) {
         return;
     }
-    last_print_    = now;
-    printed_total_ = total;
-
-#ifdef LIBE3_ENABLE_LATREC
+    last_heartbeat_  = now;
+    heartbeat_total_ = total;
     latrec_heartbeat(&gnb_ring_);
 #endif
-    std::printf("%s\n", summary().c_str());
 }
 
 std::string PrbBlockRelay::summary() const

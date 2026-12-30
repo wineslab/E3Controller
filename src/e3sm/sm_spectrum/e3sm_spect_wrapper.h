@@ -11,6 +11,8 @@
  *   - Spectrum-DAppControlData from a dApp, in the agent's encoding. Only the
  *     prbBlacklistControl alternative is handled.
  *   - Spectrum-IQDataIndication (APER), the legacy eCPRI IQ path.
+ *   - Spectrum-ApplyOutcomeData, the outcome of an xApp control for the gNB's
+ *     RIC Control Acknowledge: APER whatever the agent's encoding, as OAI.
  * dApp reports and xApp controls are relayed without being decoded.
  */
 #pragma once
@@ -44,6 +46,16 @@ struct SpectrumPRBBlacklistControl {
     std::optional<int> validity_period;      // seconds, 1..3600
 };
 
+// Spectrum-PRBBlockApplyOutcome: when the PRB block that answers an xApp
+// control was installed and went on air. CLOCK_REALTIME ns; a time of 0 is left
+// out, and sfn and slot go with on_air_ns.
+struct SpectrumPRBBlockApplyOutcome {
+    uint64_t installed_ns = 0;
+    uint64_t on_air_ns    = 0;
+    uint16_t sfn          = 0;   // 0..1023
+    uint8_t  slot         = 0;   // 0..159
+};
+
 enum class DecodeResult {
     ok,
     malformed,     // not a Spectrum-DAppControlData, or out of its constraints
@@ -63,6 +75,12 @@ bool encode_spectrum_ran_function_data_json(std::vector<uint8_t>& out);
 // decode_spectrum_dapp_control_aper, for tests.
 bool encode_spectrum_dapp_control_aper(const SpectrumPRBBlacklistControl& in, std::vector<uint8_t>& out);
 
+// Encode a Spectrum-ApplyOutcomeData carrying prbBlockApplyOutcome, APER, built
+// at built_ns (CLOCK_REALTIME).
+bool encode_spectrum_apply_outcome_aper(uint64_t                            built_ns,
+                                        const SpectrumPRBBlockApplyOutcome& in,
+                                        std::vector<uint8_t>&               out);
+
 // Decode a dApp's Spectrum-DAppControlData. `why` says what was wrong when the
 // result is not ok.
 //
@@ -78,5 +96,14 @@ DecodeResult decode_spectrum_dapp_control_aper(const std::vector<uint8_t>& in,
 DecodeResult decode_spectrum_dapp_control_json(const std::vector<uint8_t>& in,
                                                SpectrumPRBBlacklistControl& out,
                                                std::string& why);
+
+// Whether a dApp control is JSON: always on a JSON link, and on an ASN.1 link
+// when it opens a JSON object, because adaptive_cpu sends its PRB block as JSON
+// on either link. An APER Spectrum-DAppControlData never starts with '{': a root
+// alternative's first octet is 0x00, 0x20, 0x40 or 0x60, an extension's >= 0x80.
+inline bool dapp_control_is_json(bool json_link, const std::vector<uint8_t>& in)
+{
+    return json_link || (!in.empty() && in.front() == '{');
+}
 
 } // namespace e3sm_spectrum

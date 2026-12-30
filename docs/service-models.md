@@ -104,6 +104,7 @@ What the controller encodes and decodes itself:
 |---|---|---|
 | RAN function data | `Spectrum-RanFunctionData` | `{"name":"spectrum_sm","version":1,"description":"..."}` |
 | dApp control (id 1, PRB blacklist) | `Spectrum-DAppControlData` | `{"controlType":"prbBlacklist","controlPayload":{"prbBlacklistControl":{"blacklistedPRBs":[...]}}}`, as OAI's gNB takes it |
+| Outcome of an xApp control | `Spectrum-ApplyOutcomeData` | the same APER, as OAI's gNB sends it |
 | IQ indication (legacy) | `Spectrum-IQDataIndication` | not sent |
 
 The other alternatives of `Spectrum-DAppControlPayload` (a sensing policy,
@@ -120,6 +121,103 @@ so `src/e3sm/asn/CMakeLists.txt` compiles asn1c's own (only while libe3 has none
 It generates the types with libe3's codec set (`-no-gen-BER -no-gen-JER
 -no-gen-OER`), because libe3's `asn_config.h` decides the layout of every type
 table.
+
+## E2SM-DAPP at a glance
+
+The gNB's E2SM-DAPP service model (RAN function 255) connects xApps and dApps:
+dApp reports go up to the xApps, and xApp controls come down to the dApps. Every
+E2 message passes through the near-RT RIC, and everything between the gNB and
+the E3Controller through a jbpf codelet. The next two sections have the details.
+
+```mermaid
+sequenceDiagram
+    participant X as xApp
+    participant G as gNB
+    participant C as E3Controller
+    participant D as dApp
+
+    G->>X: E2 Setup, RAN function 255
+    D->>C: E3 Setup and Subscription
+
+    Note over X,D: dApp reports
+    X->>G: RIC Subscription
+    G->>C: an xApp is listening
+    D->>C: E3-DAppReport
+    C->>G: report
+    G->>X: RIC Indication (dApp id, sequence id S, report)
+
+    Note over X,D: xApp controls
+    X->>G: RIC Control Request (dApp id, S, control)
+    G->>C: control
+    C->>D: E3-XAppControlAction (S)
+    D->>C: E3-DAppControlAction, PRB block (S)
+    C->>G: PRB block
+    G->>C: on air (SFN, slot)
+    C->>G: outcome
+    G->>X: RIC Control Acknowledge (S, outcome)
+```
+
+The xApp's control names the dApp and the sequence id S of the report it
+answers. The gNB acknowledges the control once the PRB block is on air, with an
+outcome that says when the block was installed and when it went on air; with no
+outcome within 150 ms, it acknowledges without one.
+
+## dApp reports to an xApp (E2SM-DAPP)
+
+A dApp's `E3-DAppReport`, for example the PRBs where it detected an incumbent, is
+passed on to the gNB, whose E2SM-DAPP service model (RAN function 255) sends it to
+the subscribed xApps. On OAI the gNB's own E3 agent does this. Here the E3 agent
+is a separate process, so the report goes through a codelet: `DAppReportRelay`
+(`src/e3sm/dapp_report_relay.*`) loads `dapp_report_relay` into the gNB with the
+first report and sends it the reports as control input, and ocudu's bridge
+(`ocudu_janus/e3_dapp/`) takes them from there.
+
+Nobody decodes the report on the way. The xApp decodes it with the service model
+of the report's RAN function, in the encoding of the dApp's E3 link: a Spectrum
+report on an ASN.1 link is APER `Spectrum-DAppReportData`. A JSON link nests
+`reportData` as a JSON object or array, like `ranFunctionData` above, so the xApp
+gets that JSON text.
+
+The controller forwards reports only while an xApp is subscribed, which the
+codelet tells it, and drops them otherwise (`no_xapp`). The dApp is not told and
+keeps reporting, as with OAI. `dapp_reports.enabled: false` turns the relay off.
+
+The codelet's [README](../codelets/dapp_report_relay/README.md) has the whole
+path, the contract with ocudu, the configuration and the counters on both sides.
+
+## xApp controls to a dApp (E2SM-DAPP)
+
+The other way round, an xApp sends a RIC Control Request for a dApp, and the gNB
+answers with a RIC Control Acknowledge once the dApp's PRB block is on air, as
+OAI's gNB does:
+
+1. ocudu's bridge fires the hook `e3_dapp_xapp_control`, and the codelet
+   `xapp_control_relay/xapp_control_forward` copies the control to
+   `XAppControlRelay` (`src/e3sm/xapp_control_relay.*`).
+2. The relay sends it to the dApp as an `E3-XAppControlAction`, with the
+   control's sequence id. An unknown dApp gets no control, and the gNB an
+   outcome saying nothing was applied, at once.
+3. The dApp answers with a PRB blacklist control carrying the same sequence id.
+   `E3SMSpectrum` and `PrbBlockRelay` handle it as any other, and once the
+   block's first slot is reported, build the outcome: an APER
+   `Spectrum-ApplyOutcomeData` with when the block was accepted
+   (`installedTimestamp`) and went on air (`onAirTimestamp`, SFN, slot), all
+   CLOCK_REALTIME. A block replaced before it reached the air carries only
+   `installedTimestamp`; a refused one, no outcome
+   (`src/e3sm/xapp_control_outcome.h`).
+4. The codelet `xapp_control_relay/xapp_control_outcome` hands the outcome to
+   the bridge, and the gNB sends the RIC Control Acknowledge. The RAN takes the
+   outcome's time once: the acknowledge carries the timestamp of the
+   `Spectrum-ApplyOutcomeData`, or the gNB's own time when there is none. The
+   gNB sends an acknowledge without an outcome when nothing comes back within
+   150 ms.
+
+The codelets load and unload together with `prb_block`, on the first and last
+RF=1 subscription, since the PRB block is the only control a dApp can apply.
+Without them the gNB acknowledges every control at once, as not applied. On a
+JSON E3 link libe3 carries only JSON control data: an xApp control in another
+encoding does not reach the dApp, and the gNB answers it at the timeout. See the
+codeletset's [README](../codelets/xapp_control_relay/README.md).
 
 ## Adding a New Service Model
 

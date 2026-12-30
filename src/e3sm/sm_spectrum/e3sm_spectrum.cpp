@@ -23,15 +23,27 @@ static uint64_t monotonic_now_ns() {
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
 }
 
+// CLOCK_REALTIME in ns, the clock of the xApp outcome: the xApp is on another host.
+static uint64_t realtime_now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
 libe3::ErrorCode E3SMSpectrum::init() {
     // Register the pipeline consumer once at SM registration. IqPipeline keeps
     // consumers across start/stop cycles; doing it here (not start()) lets us
     // defer start() to the first dApp subscription without losing the wiring.
     pipeline_.register_consumer(
         [this](const e3sm_pipeline::DecompressedSample& s) { on_sample(s); });
-    // The relay ACKs a block once it is in the gNB, from the main loop.
+    // The relay ACKs a block once it is in the gNB, from the main loop, and
+    // reports how a block that answers an xApp control ended.
     if (prb_block_ != nullptr) {
         prb_block_->set_ack_handler([this](uint32_t id, bool ok) { send_ack(id, ok); });
+    }
+    if (xapp_control_ != nullptr) {
+        prb_block_->set_outcome_handler(
+            [this](const e3sm_pipeline::XAppOutcome& outcome) { send_xapp_outcome(outcome); });
     }
     return libe3::ErrorCode::SUCCESS;
 }
@@ -49,6 +61,11 @@ libe3::ErrorCode E3SMSpectrum::start() {
     if (prb_block_ != nullptr) {
         if (!prb_block_->start()) {
             return libe3::ErrorCode::INTERNAL_ERROR;
+        }
+        // Without it the gNB acknowledges xApp controls as not applied; the PRB
+        // blocks still work. XAppControlRelay logs the failure.
+        if (xapp_control_ != nullptr) {
+            xapp_control_->start();
         }
         running_.store(true, std::memory_order_release);
         std::printf("[E3SMSpectrum] Started - prb_block codelet loaded, PRB blocks go to the gNB's scheduler\n");
@@ -83,6 +100,9 @@ void E3SMSpectrum::stop() {
     if (!running_.load(std::memory_order_acquire)) return;
     running_.store(false, std::memory_order_release);
     if (prb_block_ != nullptr) {
+        if (xapp_control_ != nullptr) {
+            xapp_control_->stop();
+        }
         // Unloading the codelet clears the block in the gNB.
         prb_block_->stop();
         return;
@@ -93,6 +113,30 @@ void E3SMSpectrum::stop() {
 void E3SMSpectrum::send_ack(uint32_t id, bool ok) {
     emit_outbound(make_message_ack_pdu(
         id, ok ? libe3::ResponseCode::POSITIVE : libe3::ResponseCode::NEGATIVE));
+}
+
+void E3SMSpectrum::send_xapp_outcome(const e3sm_pipeline::XAppOutcome& outcome) {
+    // A refused block has no outcome payload; the others carry when the block
+    // was installed and, on air, when and in which slot it took effect.
+    // The RAN takes the outcome's time once, for the payload and for the gNB's
+    // acknowledge (libe3 docs/e2sm-dapp/02-ie-mapping.md, ControlOutcome-Format1).
+    const uint64_t built_ns = realtime_now_ns();
+    std::vector<uint8_t> bytes;
+    if (outcome.fate != e3sm_pipeline::XAppOutcome::Fate::refused) {
+        e3sm_spectrum::SpectrumPRBBlockApplyOutcome applied;
+        applied.installed_ns = outcome.installed_ns;
+        if (outcome.fate == e3sm_pipeline::XAppOutcome::Fate::on_air) {
+            applied.on_air_ns = outcome.on_air_ns;
+            applied.sfn       = outcome.sfn;
+            applied.slot      = outcome.slot;
+        }
+        if (!e3sm_spectrum::encode_spectrum_apply_outcome_aper(built_ns, applied, bytes)) {
+            std::fprintf(stderr, "[E3SMSpectrum] Cannot encode the outcome of dApp %u sequence %u: sent empty\n",
+                         outcome.dapp_id, outcome.sequence_id);
+            bytes.clear();
+        }
+    }
+    xapp_control_->send_outcome(outcome.dapp_id, outcome.sequence_id, bytes.empty() ? 0 : built_ns, bytes);
 }
 
 std::vector<uint8_t> E3SMSpectrum::ran_function_data() const {
@@ -259,6 +303,10 @@ libe3::ErrorCode E3SMSpectrum::handle_control_action(
         send_ack(request_message_id, false);
         latrec_tstamp(request_message_id, LATREC_ACK_SENT,
                       static_cast<uint64_t>(libe3::ResponseCode::NEGATIVE), 0);
+        // The answer to an xApp control: nothing applied, at once.
+        if (action.sequence_id != 0 && xapp_control_ != nullptr) {
+            xapp_control_->send_outcome(action.dapp_identifier, action.sequence_id, 0, {});
+        }
         return rc;
     };
 
@@ -271,11 +319,11 @@ libe3::ErrorCode E3SMSpectrum::handle_control_action(
         return reject(libe3::ErrorCode::SM_ERROR_INVALID_PARAM);
     }
 
-    // The control comes in the agent's encoding: JSON in a JSON run, APER in an
-    // ASN.1 run.
+    // The control comes in the agent's encoding (JSON in a JSON run, APER in an
+    // ASN.1 run), except adaptive_cpu's PRB block, which is JSON on either link.
     const libe3::EncodingFormat enc =
         agent_ ? agent_->config().encoding : libe3::EncodingFormat::ASN1;
-    const bool json = (enc == libe3::EncodingFormat::JSON);
+    const bool json = e3sm_spectrum::dapp_control_is_json(enc == libe3::EncodingFormat::JSON, action.action_data);
 
     e3sm_spectrum::SpectrumPRBBlacklistControl ctrl;
     std::string why;
@@ -321,7 +369,10 @@ libe3::ErrorCode E3SMSpectrum::handle_control_action(
         }
     }
 
-    if (!prb_block_->submit(request_message_id, ctrl.blacklisted_prbs, rx_ns)) {
+    // A block that answers an xApp control is installed now, for its outcome.
+    const e3sm_pipeline::XAppTag xapp{action.dapp_identifier, action.sequence_id,
+                                      action.sequence_id != 0 ? realtime_now_ns() : 0};
+    if (!prb_block_->submit(request_message_id, ctrl.blacklisted_prbs, rx_ns, xapp)) {
         std::fprintf(stderr,
             "[E3SMSpectrum] Rejected PRB block from dApp %u: the prb_block codelet is not loaded, "
             "or too many blocks are waiting for the gNB\n",
