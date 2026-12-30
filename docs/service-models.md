@@ -122,6 +122,46 @@ It generates the types with libe3's codec set (`-no-gen-BER -no-gen-JER
 -no-gen-OER`), because libe3's `asn_config.h` decides the layout of every type
 table.
 
+## E2SM-DAPP at a glance
+
+The gNB's E2SM-DAPP service model (RAN function 255) connects xApps and dApps:
+dApp reports go up to the xApps, and xApp controls come down to the dApps. Every
+E2 message passes through the near-RT RIC, and everything between the gNB and
+the E3Controller through a jbpf codelet. The next two sections have the details.
+
+```mermaid
+sequenceDiagram
+    participant X as xApp
+    participant G as gNB
+    participant C as E3Controller
+    participant D as dApp
+
+    G->>X: E2 Setup, RAN function 255
+    D->>C: E3 Setup and Subscription
+
+    Note over X,D: dApp reports
+    X->>G: RIC Subscription
+    G->>C: an xApp is listening
+    D->>C: E3-DAppReport
+    C->>G: report
+    G->>X: RIC Indication (dApp id, sequence id S, report)
+
+    Note over X,D: xApp controls
+    X->>G: RIC Control Request (dApp id, S, control)
+    G->>C: control
+    C->>D: E3-XAppControlAction (S)
+    D->>C: E3-DAppControlAction, PRB block (S)
+    C->>G: PRB block
+    G->>C: on air (SFN, slot)
+    C->>G: outcome
+    G->>X: RIC Control Acknowledge (S, outcome)
+```
+
+The xApp's control names the dApp and the sequence id S of the report it
+answers. The gNB acknowledges the control once the PRB block is on air, with an
+outcome that says when the block was installed and when it went on air; with no
+outcome within 150 ms, it acknowledges without one.
+
 ## dApp reports to an xApp (E2SM-DAPP)
 
 A dApp's `E3-DAppReport`, for example the PRBs where it detected an incumbent, is

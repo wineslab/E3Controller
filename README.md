@@ -14,7 +14,7 @@ A standalone C++ daemon that bridges ocudu's jbpf shared memory (IPC primary) wi
 | [Build](docs/build.md) | `build.sh`, what it does, its options and examples, building the whole system, OCUDU's jbpf, ASN.1 code generation |
 | [Usage](docs/usage.md) | Running the controller, an example config, every config key, who writes the shared-memory rows, drop accounting |
 | [Architecture](docs/architecture.md) | The data path (the slot pipeline, and the obsolete `ecpri_iq` one), the dispatcher, the key source files |
-| [Service models](docs/service-models.md) | RF=1 Spectrum and RF=2 L1-KPM, deviations from NVIDIA's schema, RAN function data, adding a Service Model |
+| [Service models](docs/service-models.md) | RF=1 Spectrum and RF=2 L1-KPM, deviations from NVIDIA's schema, RAN function data, dApp reports and xApp controls over E2SM-DAPP, adding a Service Model |
 | [Stage records](docs/stage-records.md) | Latency tracing with latrec: the stages, reading a capture, ring sizing, what recording costs |
 | [Codelets](codelets/README.md) | Building and verifying the jbpf codelets, the context contract, deployment, extension IDs |
 | [Uplink slot codelet](codelets/uplink_slot_samples/README.md) | What the RF=2 slot codelet reads and publishes, its timestamps, measured results |
