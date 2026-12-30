@@ -258,6 +258,12 @@ static void test_control_json()
         "{\"controlType\":\"prbBlacklist\",\"controlPayload\":{\"prbBlacklistControl\":{\"blacklistedPRBs\":[5,6]}}}";
     check(decode_json(from_dapp, decoded) == DecodeResult::ok, "the dApp's control decodes");
     check(decoded.blacklisted_prbs == std::vector<int>{5, 6}, "  PRBs 5, 6");
+    // The dApp sends this JSON on an ASN.1 link too.
+    check(dapp_control_is_json(false, bytes_of(from_dapp)), "  taken as JSON on an ASN.1 link");
+    check(!dapp_control_is_json(false, {0x00, 0x00, 0x02, 0x00, 0x05, 0x00, 0x06}) &&
+              !dapp_control_is_json(false, {0x60, 0x00, 0x00, 0x14, 0x00, 0x3b}),
+          "  APER controls stay APER on an ASN.1 link");
+    check(dapp_control_is_json(true, {0x00, 0x00, 0x00}), "  everything is JSON on a JSON link");
 
     check(decode_json("{\"controlPayload\":{\"prbBlacklistControl\":{\"blacklistedPRBs\":[272]}}}", decoded) ==
               DecodeResult::ok,

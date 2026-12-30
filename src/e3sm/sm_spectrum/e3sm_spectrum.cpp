@@ -271,11 +271,11 @@ libe3::ErrorCode E3SMSpectrum::handle_control_action(
         return reject(libe3::ErrorCode::SM_ERROR_INVALID_PARAM);
     }
 
-    // The control comes in the agent's encoding: JSON in a JSON run, APER in an
-    // ASN.1 run.
+    // The control comes in the agent's encoding (JSON in a JSON run, APER in an
+    // ASN.1 run), except adaptive_cpu's PRB block, which is JSON on either link.
     const libe3::EncodingFormat enc =
         agent_ ? agent_->config().encoding : libe3::EncodingFormat::ASN1;
-    const bool json = (enc == libe3::EncodingFormat::JSON);
+    const bool json = e3sm_spectrum::dapp_control_is_json(enc == libe3::EncodingFormat::JSON, action.action_data);
 
     e3sm_spectrum::SpectrumPRBBlacklistControl ctrl;
     std::string why;

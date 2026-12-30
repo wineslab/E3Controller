@@ -79,4 +79,13 @@ DecodeResult decode_spectrum_dapp_control_json(const std::vector<uint8_t>& in,
                                                SpectrumPRBBlacklistControl& out,
                                                std::string& why);
 
+// Whether a dApp control is JSON: always on a JSON link, and on an ASN.1 link
+// when it opens a JSON object, because adaptive_cpu sends its PRB block as JSON
+// on either link. An APER Spectrum-DAppControlData never starts with '{': a root
+// alternative's first octet is 0x00, 0x20, 0x40 or 0x60, an extension's >= 0x80.
+inline bool dapp_control_is_json(bool json_link, const std::vector<uint8_t>& in)
+{
+    return json_link || (!in.empty() && in.front() == '{');
+}
+
 } // namespace e3sm_spectrum
