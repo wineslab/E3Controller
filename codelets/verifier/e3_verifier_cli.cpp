@@ -16,8 +16,8 @@
  *   - program type jbpf_ran_ofh       (ecpri_iq_samples)
  *   - program type jbpf_ran_slot      (uplink_slot_samples)
  *   - program type jbpf_ran_mac_sched (prb_block)
- *   - program type jbpf_e2_dapp       (dapp_report_relay)
- *   - helper prototypes for the two E3 helpers in jbpf_e3_ids.h and the one
+ *   - program type jbpf_e2_dapp       (dapp_report_relay, xapp_control_relay)
+ *   - helper prototypes for the two E3 helpers in jbpf_e3_ids.h and the two
  *     in jbpf_e3_dapp_api.h
  *
  * Usage: e3_verifier_cli <codelet.o> [section] [--asm <out.asm>]
@@ -121,8 +121,8 @@ static constexpr ebpf_context_descriptor_t g_ran_mac_sched_descr = {
     kNoMetaRegion,
 };
 
-/* The E2SM-DAPP bridge hook (jbpf_e3_dapp_api.h). Its data/data_end are always
- * 0: the codelet only drains control input. */
+/* The E2SM-DAPP bridge hooks (jbpf_e3_dapp_api.h). data/data_end are 0 at
+ * e3_dapp_report_poll and span the e3_xapp_control_msg at e3_dapp_xapp_control. */
 static constexpr ebpf_context_descriptor_t g_e2_dapp_descr = {
     CTX_EXTENT(struct jbpf_e2_dapp_ctx, nof_subscriptions),
     static_cast<int>(offsetof(struct jbpf_e2_dapp_ctx, data)),
@@ -206,6 +206,21 @@ static const EbpfHelperPrototype g_e3_publish_slot_proto = {
 /* jbpf_e3_dapp_report_push(msg, msg_len): one (ptr, size) pair, like e3_attach. */
 static const EbpfHelperPrototype g_e3_dapp_report_push_proto = {
     "e3_dapp_report_push",
+    EBPF_RETURN_TYPE_INTEGER,
+    {
+        EBPF_ARGUMENT_TYPE_PTR_TO_READABLE_MEM,
+        EBPF_ARGUMENT_TYPE_CONST_SIZE_OR_ZERO,
+        EBPF_ARGUMENT_TYPE_DONTCARE,
+        EBPF_ARGUMENT_TYPE_DONTCARE,
+        EBPF_ARGUMENT_TYPE_DONTCARE,
+    },
+    false,
+    nullptr,
+};
+
+/* jbpf_e3_xapp_control_outcome_push(msg, msg_len): the same shape. */
+static const EbpfHelperPrototype g_e3_xapp_control_outcome_push_proto = {
+    "e3_xapp_control_outcome_push",
     EBPF_RETURN_TYPE_INTEGER,
     {
         EBPF_ARGUMENT_TYPE_PTR_TO_READABLE_MEM,
@@ -323,6 +338,7 @@ register_e3_extensions()
     jbpf_verifier_register_helper(JBPF_E3_ATTACH_ID, g_e3_attach_proto);
     jbpf_verifier_register_helper(JBPF_E3_PUBLISH_SLOT_ID, g_e3_publish_slot_proto);
     jbpf_verifier_register_helper(JBPF_E3_DAPP_REPORT_PUSH_ID, g_e3_dapp_report_push_proto);
+    jbpf_verifier_register_helper(JBPF_E3_XAPP_CONTROL_OUTCOME_PUSH_ID, g_e3_xapp_control_outcome_push_proto);
 }
 
 /* ------------------------------------------------------------------ */

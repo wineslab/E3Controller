@@ -1,0 +1,25 @@
+codeletset_id: xapp_control_relay
+
+codelet_descriptor:
+
+  # The E3Controller builds the load request programmatically
+  # (src/e3sm/xapp_control_relay.cpp), so this file is here for reference and
+  # for jbpf_lcm_cli users -- keep the names and the stream ids in sync with both.
+  #
+  #   xapp_control_out  e3_xapp_control_msg          -- the xApp controls, to the E3Controller
+  #   outcome_in        e3_xapp_control_outcome_msg  -- their outcome, to the gNB
+  - codelet_name: forward
+    codelet_path: ${JBPF_CODELETS}/xapp_control_relay/xapp_control_forward.o
+    hook_name: e3_dapp_xapp_control
+    priority: 1
+    out_io_channel:
+      - name: xapp_control_out
+        stream_id: "7531abcd1234567890fedcba0987658a"
+
+  - codelet_name: outcome
+    codelet_path: ${JBPF_CODELETS}/xapp_control_relay/xapp_control_outcome.o
+    hook_name: e3_dapp_report_poll
+    priority: 2
+    in_io_channel:
+      - name: outcome_in
+        stream_id: "7531abcd1234567890fedcba0987658b"
